@@ -7,6 +7,7 @@ LDLIBS ?=
 BUILD_DIR ?= bin
 LLI ?= lli
 OPT ?= opt
+CLANG ?= clang
 RE2C ?= re2c
 PYTHON ?= python3
 
@@ -44,8 +45,9 @@ SOURCES = source/source.c token/token.c $(LEXER) $(PARSER) symbol/symbol.c $(SEM
 HEADERS = $(wildcard source/*.h token/*.h lexer/*.h parser/*.h parser/generated/*.h symbol/*.h type/*.h \
                      semantic/*.h codegen/*.h)
 SANITIZER_FLAGS = -std=c11 -g -O1 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+NATIVE_TOOLS = --opt "$(OPT)" --clang "$(CLANG)" --exeext="$(EXEEXT)"
 
-.PHONY: build run run-llvm clean regen-lexer check-generated test test-source test-token \
+.PHONY: build run run-llvm compile clean regen-lexer check-generated test test-source test-token \
         test-lexer test-lexer-contract test-parser test-parser-integration \
         test-parser-diagnostics test-parser-recovery test-parser-stream test-symbol test-type \
         test-semantic-symbol test-build test-sanitize test-parser-sanitize \
@@ -63,6 +65,9 @@ run: build
 run-llvm: build
 	$(call executable,$(BUILD_DIR)/sempilador$(EXEEXT)) "$(or $(FILE),test/valid.csim)" "$(BUILD_DIR)/programa.ll"
 	"$(LLI)" "$(BUILD_DIR)/programa.ll"
+
+compile: build
+	$(PYTHON) -B tools/compile_native.py --compiler "$(BUILD_DIR)/sempilador$(EXEEXT)" --source "$(or $(FILE),test/valid.csim)" --directory "$(BUILD_DIR)" $(NATIVE_TOOLS)
 
 $(BUILD_DIR):
 	$(call mkdir,$(BUILD_DIR))
@@ -218,7 +223,7 @@ test-semantic-sanitize:
 
 # Each test/codegen/NAME.csim is compiled, checked by opt, run by lli with
 # NAME.in as input (if present) and compared with NAME.out.
-.PHONY: test-codegen
+.PHONY: test-codegen test-native
 $(BUILD_DIR)/codegen_test$(EXEEXT): test/codegen_test.c $(CODEGEN) $(SEMANTIC_ANALYSIS) $(SEMANTIC_HEADERS) $(PARSER) $(LEXER) $(SEMANTIC) $(HEADERS) | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test/codegen_test.c $(CODEGEN) $(SEMANTIC_ANALYSIS) $(PARSER) $(LEXER) $(SEMANTIC) $(LDFLAGS) $(LDLIBS) -lm -o "$@"
 test-codegen-unit: $(BUILD_DIR)/codegen_test$(EXEEXT)
@@ -226,6 +231,9 @@ test-codegen-unit: $(BUILD_DIR)/codegen_test$(EXEEXT)
 
 test-codegen: test-codegen-unit build
 	$(PYTHON) -B tools/checks.py codegen --compiler "$(BUILD_DIR)/sempilador$(EXEEXT)" --directory "$(BUILD_DIR)" --opt "$(OPT)" --lli "$(LLI)"
+
+test-native: build
+	$(PYTHON) -B tools/checks.py native --compiler "$(BUILD_DIR)/sempilador$(EXEEXT)" --directory "$(BUILD_DIR)" $(NATIVE_TOOLS)
 
 test-build-system:
 	$(PYTHON) -B test/makefile_test.py --make "$(MAKE)" --cc "$(CC)" --cflags="$(CFLAGS)" --shell "$(SHELL)"

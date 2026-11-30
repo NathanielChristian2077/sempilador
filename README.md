@@ -1,7 +1,7 @@
 # sempilador
 
 Compilador de C-Simplificado em C11. Implementa análise léxica e sintática,
-construção da AST, análise semântica e geração de LLVM IR.
+construção da AST, análise semântica, geração de LLVM IR e compilação nativa.
 
 ## Requisitos
 
@@ -10,6 +10,7 @@ construção da AST, análise semântica e geração de LLVM IR.
 | Compilar o sempilador | GCC ou Clang com C11; GNU Make |
 | Executar testes sem ferramentas LLVM | Python 3.9 ou superior |
 | Verificar e executar o IR nos testes | LLVM com `opt` e `lli`, versão 15 ou superior |
+| Gerar executável otimizado | Python 3.9+, `opt` e Clang 15 ou superior, linker e biblioteca C nativos |
 | Regenerar ou verificar o lexer | Python; re2c 4.1 |
 
 Os arquivos gerados estão versionados. O build normal utiliza esses arquivos
@@ -28,8 +29,21 @@ A CLI aceita `sempilador <entrada> [saida.ll]`. Sem saída explícita, grava o
 IR ao lado da entrada. Erros léxicos, sintáticos ou semânticos retornam 1 e
 impedem nova geração de IR.
 
-Para executar o IR: `lli src/bin/valid.ll`. Para gerar um executável nativo:
-`clang src/bin/valid.ll -o programa`.
+Para executar o IR, use `lli src/bin/valid.ll`.
+
+### Executável otimizado
+
+```sh
+make compile FILE=src/test/codegen/arrays.csim
+src/bin/native/arrays/arrays < src/test/codegen/arrays.in
+```
+
+`make compile` gera o LLVM IR, aplica `opt -O2` para a arquitetura indicada
+pelo Clang e faz a linkedição do executável. A saída do exemplo fica em
+`src/bin/native/arrays/` com `arrays.ll`, `arrays.opt.ll` e `arrays`. A pasta
+de saída segue `BUILD_DIR`, com uma subpasta por nome de arquivo de entrada.
+Uma compilação que falha preserva os resultados de uma compilação anterior.
+Use a mesma versão principal de `opt` e Clang para compatibilidade do IR.
 
 ### Windows
 
@@ -49,18 +63,19 @@ Se o GNU Make estiver instalado como `make`, substituir `mingw32-make` por
 | Comando na raiz | Escopo |
 | --- | --- |
 | `make test-core` | Testes C, CLI e geração das tabelas LL(1); dispensa `opt` e `lli` |
-| `make test` | Suíte completa, incluindo verificação e execução do LLVM IR |
+| `make test` | Testes do frontend e do gerador, incluindo verificação e execução do LLVM IR |
+| `make test-native` | Verifica o IR original e otimizado e compara a saída dos executáveis com a suíte existente |
 | `make test-build-system` | Build limpo sem re2c, timestamps e diagnóstico de lexer ausente |
 | `make test-sanitize` | Suíte completa com ASan e UBSan; requer suporte do compilador |
 | `make check-generated` | Compara o lexer versionado com a saída do re2c |
 | `make clean` | Remove o diretório de compilação |
 
-`make -C src <alvo>` permanece disponível. Em `make run FILE=...` e
-`make run-llvm FILE=...`, o caminho de entrada é relativo ao diretório onde
+`make -C src <alvo>` permanece disponível. Em `make run`, `make run-llvm` e
+`make compile`, o caminho de entrada em `FILE` é relativo ao diretório onde
 o Make foi chamado. `BUILD_DIR` é relativo a `src`.
 
 Variáveis configuráveis: `CC`, `CFLAGS`, `CPPFLAGS`, `LDFLAGS`, `LDLIBS`,
-`BUILD_DIR`, `PYTHON`, `RE2C`, `OPT` e `LLI`. Ao alterar compilador ou flags,
+`BUILD_DIR`, `PYTHON`, `RE2C`, `OPT`, `LLI` e `CLANG`. Ao alterar compilador ou flags,
 executar `make clean` ou utilizar outro `BUILD_DIR`.
 
 ## Arquivos gerados
