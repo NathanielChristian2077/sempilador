@@ -44,26 +44,62 @@ def cli(args):
     print("CLI: valid program and negative diagnostics OK")
 
 
+def codegen_sources():
+    sources = sorted(Path("test/codegen").glob("*.csim"))
+    if not sources:
+        raise RuntimeError("codegen: no test programs found")
+    return sources
+
+
+def check_program_output(source, command, suite, *, log=None):
+    input_file = source.with_suffix(".in")
+    output = run(command, input_data=input_file.read_bytes() if input_file.exists() else b"",
+                 log=log)
+    expected = source.with_suffix(".out").read_bytes()
+    if output.replace(b"\r\n", b"\n") != expected.replace(b"\r\n", b"\n"):
+        raise RuntimeError(f"{suite}: output differs for {source.stem}")
+    print(f"{suite}: {source.stem} OK")
+
+
 def codegen(args):
     compiler = str(Path(args.compiler).resolve())
     directory = Path(args.directory) / "codegen"
     directory.mkdir(parents=True, exist_ok=True)
-    sources = sorted(Path("test/codegen").glob("*.csim"))
-    if not sources:
-        raise RuntimeError("codegen: no test programs found")
-    for source in sources:
+    for source in codegen_sources():
         target = directory / source.stem
         ir = target.with_suffix(".ll")
         run([compiler, str(source), str(ir)], log=target.with_suffix(".log"))
         run([args.opt, "-passes=verify", "-disable-output", str(ir)])
-        input_file = source.with_suffix(".in")
-        output = run([args.lli, str(ir)],
-                     input_data=input_file.read_bytes() if input_file.exists() else b"",
-                     log=target.with_suffix(".out"))
-        expected = source.with_suffix(".out").read_bytes()
-        if output.replace(b"\r\n", b"\n") != expected.replace(b"\r\n", b"\n"):
-            raise RuntimeError(f"codegen: output differs for {source.stem}")
-        print(f"codegen: {source.stem} OK")
+        check_program_output(source, [args.lli, str(ir)], "codegen",
+                             log=target.with_suffix(".out"))
+
+
+def native(args):
+    with tempfile.TemporaryDirectory(prefix="native-check-", dir=args.directory) as work:
+        command = [sys.executable, "-B", "tools/compile_native.py", "--compiler", args.compiler,
+                   "--directory", work, "--opt", args.opt, "--clang", args.clang,
+                   f"--exeext={args.exeext}"]
+        results = Path(work) / "native"
+        for source in codegen_sources():
+            run([*command, "--source", str(source)])
+            folder = results / source.stem
+            for suffix in (".ll", ".opt.ll"):
+                ir = folder / f"{source.stem}{suffix}"
+                run([args.opt, "-passes=verify", "-disable-output", str(ir)])
+            executable = folder / f"{source.stem}{args.exeext}"
+            check_program_output(source, [str(executable.resolve())], "native")
+
+        for name in ("invalid_number", "symbol", "semantic_error"):
+            run([*command, "--source", f"test/{name}.csim"], expected=1)
+            if (results / name).exists():
+                raise RuntimeError(f"native: unexpected artifacts for {name}")
+
+        # A failed optimization after successful IR emission leaves no new artifacts.
+        run([*command, "--source", "test/valid.csim", "--opt", str(Path(work) / "missing-opt")],
+            expected=1)
+        if (results / "valid").exists():
+            raise RuntimeError("native: unexpected artifacts after optimizer failure")
+        print("native: rejected sources and optimizer failure OK")
 
 
 def lexer(args):
@@ -96,20 +132,24 @@ def lexer(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("cli", "codegen"):
+    for name in ("cli", "codegen", "native"):
         check = commands.add_parser(name)
         check.add_argument("--compiler", required=True)
         check.add_argument("--directory", required=True)
-        if name == "codegen":
+        if name in ("codegen", "native"):
             check.add_argument("--opt", default="opt")
+        if name == "codegen":
             check.add_argument("--lli", default="lli")
+        if name == "native":
+            check.add_argument("--clang", default="clang")
+            check.add_argument("--exeext", default="")
     generator = commands.add_parser("lexer")
     generator.add_argument("--output", required=True)
     generator.add_argument("--check", action="store_true")
     generator.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        {"cli": cli, "codegen": codegen, "lexer": lexer}[args.action](args)
+        {"cli": cli, "codegen": codegen, "native": native, "lexer": lexer}[args.action](args)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{error}\n")
 
