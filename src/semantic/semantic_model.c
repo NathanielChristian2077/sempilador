@@ -1,5 +1,6 @@
 #include "semantic_internal.h"
 #include <stdlib.h>
+#include <string.h>
 
 static void *allocate(void *context, size_t bytes)
 {
@@ -57,35 +58,46 @@ void semantic_report(SemanticModel *m, NodeId id, SemanticDiagnosticCode code, N
         m->stopped = true;
     }
 }
-SemanticResult semantic_analyze(const Ast *ast, const ParserAllocator *allocator,
-                                SemanticModel **out)
+/* ParserAllocator has no realloc. Keep the old storage on failure. */
+static void *grow_array(SemanticModel *m, void *old, size_t count, size_t *capacity,
+                        size_t needed, size_t width)
 {
-    SemanticResult invalid = {.status = SEMANTIC_INVALID_INPUT};
-    if (!out)
-        return invalid;
-    *out = NULL;
-    if (!ast || ast_status(ast) != PARSE_OK || ast_root(ast) == AST_NODE_NONE)
-        return invalid;
-    ParserAllocator mem = allocator ? *allocator : (ParserAllocator){0};
-    if ((mem.allocate == NULL) != (mem.release == NULL))
-        return invalid;
-    if (!mem.allocate)
-        mem = (ParserAllocator){NULL, allocate, release};
-    SemanticModel *m = mem.allocate(mem.context, sizeof(*m));
-    if (!m)
-        return (SemanticResult){.status = SEMANTIC_NO_MEMORY};
-    *m = (SemanticModel){.ast = ast, .allocator = mem, .count = ast_count(ast)};
-    *out = m;
-    if (m->count > SIZE_MAX / sizeof(*m->entries)) {
+    size_t limit = SIZE_MAX / width;
+    if (needed > limit) {
         semantic_stop(m, SEMANTIC_LIMIT_EXCEEDED);
-        return m->result;
+        return NULL;
     }
-    m->entries = mem.allocate(mem.context, m->count * sizeof(*m->entries));
-    if (!m->entries) {
+    size_t next = *capacity > limit / 2 ? limit : *capacity * 2;
+    if (next < needed)
+        next = needed;
+    void *grown = m->allocator.allocate(m->allocator.context, next * width);
+    if (!grown) {
         semantic_stop(m, SEMANTIC_NO_MEMORY);
-        return m->result;
+        return NULL;
     }
-    for (size_t i = 0; i < m->count; ++i) {
+    if (old) {
+        memcpy(grown, old, count * width);
+        m->allocator.release(m->allocator.context, old);
+    }
+    *capacity = next;
+    return grown;
+}
+
+static bool sync_entries(SemanticModel *m, const Ast *ast)
+{
+    size_t count = ast_count(ast);
+    if (ast_status(ast) != PARSE_OK || count < m->count) {
+        semantic_stop(m, SEMANTIC_INVALID_INPUT);
+        return false;
+    }
+    if (count > m->capacity) {
+        SemanticEntry *entries = grow_array(m, m->entries, m->count, &m->capacity,
+                                            count, sizeof(*entries));
+        if (!entries)
+            return false;
+        m->entries = entries;
+    }
+    for (size_t i = m->count; i < count; ++i) {
         AstKind k = ast_node(ast, i)->kind;
         bool typed = k == AST_FUNCTION_DECL || k == AST_PARAM_DECL || k == AST_VAR_DECL ||
                      (k >= AST_INT_LITERAL && k <= AST_CALL);
@@ -95,14 +107,103 @@ SemanticResult semantic_analyze(const Ast *ast, const ParserAllocator *allocator
                                      .symbol = SYMBOL_ID_NONE,
                                      .scope = SCOPE_ID_NONE}};
     }
+    m->count = count;
+    return true;
+}
+
+SemanticStatus semantic_model_begin(const ParserAllocator *allocator, SemanticModel **out)
+{
+    if (!out)
+        return SEMANTIC_INVALID_INPUT;
+    *out = NULL;
+    ParserAllocator mem = allocator ? *allocator : (ParserAllocator){0};
+    if ((mem.allocate == NULL) != (mem.release == NULL))
+        return SEMANTIC_INVALID_INPUT;
+    if (!mem.allocate)
+        mem = (ParserAllocator){NULL, allocate, release};
+    SemanticModel *m = mem.allocate(mem.context, sizeof(*m));
+    if (!m)
+        return SEMANTIC_NO_MEMORY;
+    *m = (SemanticModel){.allocator = mem};
+    *out = m;
     SymbolAllocator sa = {m, symbol_allocate, symbol_release};
-    if (!semantic_table_init_with_allocator(&m->symbols, sa)) {
+    if (!semantic_table_init_with_allocator(&m->symbols, sa))
         semantic_stop(m, SEMANTIC_NO_MEMORY);
-        return m->result;
+    return m->result.status;
+}
+
+void semantic_model_register_function(SemanticModel *m, const Ast *ast, NodeId id)
+{
+    if (!m || m->stopped)
+        return;
+    const AstNode *function = ast_node(ast, id);
+    if (m->bodies_checked || !function || function->kind != AST_FUNCTION_DECL) {
+        semantic_stop(m, SEMANTIC_INVALID_INPUT);
+        return;
     }
-    semantic_check(m);
+    if (!sync_entries(m, ast))
+        return;
+    if (m->function_count == m->function_capacity) {
+        NodeId *functions = grow_array(m, m->functions, m->function_count, &m->function_capacity,
+                                       m->function_count + 1, sizeof(*functions));
+        if (!functions)
+            return;
+        m->functions = functions;
+    }
+    m->functions[m->function_count++] = id;
+    m->ast = ast;
+    semantic_check_signature(m, id);
+    m->ast = NULL;
+}
+
+void semantic_model_check_functions(SemanticModel *m, const Ast *ast)
+{
+    if (!m || m->bodies_checked)
+        return;
+    m->bodies_checked = true;
+    if (m->stopped || !sync_entries(m, ast))
+        return;
+    m->ast = ast;
+    for (size_t i = 0; i < m->function_count && !m->stopped; ++i)
+        semantic_check_body(m, m->functions[i]);
+    m->ast = NULL;
+}
+
+SemanticResult semantic_model_finish(SemanticModel *m, const Ast *ast)
+{
+    if (!m || !m->bodies_checked || m->ast || ast_status(ast) != PARSE_OK ||
+        ast_root(ast) == AST_NODE_NONE)
+        return (SemanticResult){.status = SEMANTIC_INVALID_INPUT};
+
+    m->ast = ast;
+    /* A diagnostic limit may leave nodes unchecked. Keep their default entries. */
+    if ((!m->stopped || m->result.status == SEMANTIC_ERRORS) && sync_entries(m, ast))
+        semantic_check_program(m);
     m->result.complete = !m->stopped;
     return m->result;
+}
+
+SemanticResult semantic_analyze(const Ast *ast, const ParserAllocator *allocator,
+                                SemanticModel **out)
+{
+    SemanticResult invalid = {.status = SEMANTIC_INVALID_INPUT};
+    if (!out)
+        return invalid;
+    *out = NULL;
+    if (ast_status(ast) != PARSE_OK || ast_root(ast) == AST_NODE_NONE)
+        return invalid;
+
+    SemanticStatus status = semantic_model_begin(allocator, out);
+    SemanticModel *m = *out;
+    if (status != SEMANTIC_OK)
+        return m ? m->result : (SemanticResult){.status = status};
+
+    const AstNode *program = ast_node(ast, ast_root(ast));
+    AstList functions = program->as.program.functions;
+    for (size_t i = 0; i < functions.count && !m->stopped; ++i)
+        semantic_model_register_function(m, ast, functions.items[i]);
+    semantic_model_check_functions(m, ast);
+    return semantic_model_finish(m, ast);
 }
 const SemanticResult *semantic_model_result(const SemanticModel *m)
 {
@@ -130,6 +231,8 @@ void semantic_model_destroy(SemanticModel *m)
                 m->allocator.release(m->allocator.context, m->entries[i].dimensions);
         m->allocator.release(m->allocator.context, m->entries);
     }
+    if (m->functions)
+        m->allocator.release(m->allocator.context, m->functions);
     semantic_table_free(&m->symbols);
     m->allocator.release(m->allocator.context, m);
 }

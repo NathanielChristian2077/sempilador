@@ -92,6 +92,16 @@ typedef struct SemanticModel SemanticModel;
  */
 SemanticResult semantic_analyze(const Ast *ast, const ParserAllocator *allocator,
                                 SemanticModel **out);
+/* Incremental analysis uses one growing AST. Register functions in source
+ * order, check their bodies once the global signatures are known, then finish
+ * with the published AST. The model borrows the AST; a partial model can be
+ * destroyed even if the parser has already discarded the tree. Node info views
+ * may move as new entries are added. A failed begin can return a partial model. */
+SemanticStatus semantic_model_begin(const ParserAllocator *allocator, SemanticModel **out);
+void semantic_model_register_function(SemanticModel *model, const Ast *ast, NodeId function);
+void semantic_model_check_functions(SemanticModel *model, const Ast *ast);
+SemanticResult semantic_model_finish(SemanticModel *model, const Ast *ast);
+
 const SemanticResult *semantic_model_result(const SemanticModel *model);
 const SemanticInfo *semantic_model_info(const SemanticModel *model, NodeId node);
 const SemanticTable *semantic_model_symbols(const SemanticModel *model);
