@@ -69,12 +69,26 @@ static bool append_token(Token **tokens, size_t *count, size_t *capacity, Token 
     return true;
 }
 
-static bool read_program(const SourceBuffer *source, Token **tokens, size_t *count,
-                         ParseResult *result, Ast **ast)
+static void analyze_ast_event(void *context, ParserAstEvent event, const Ast *ast, NodeId node)
+{
+    SemanticModel *model = context;
+    switch (event) {
+    case PARSER_AST_FUNCTION_COMPLETE:
+        semantic_model_register_function(model, ast, node);
+        break;
+    case PARSER_AST_MAIN_STARTED:
+        semantic_model_check_functions(model, ast);
+        break;
+    }
+}
+
+static bool read_program(const SourceBuffer *source, SemanticModel *model, Token **tokens,
+                         size_t *count, ParseResult *result, Ast **ast)
 {
     ParserStream *parser = NULL;
     if (parser_stream_create_ast(&parser, NULL, 0) != PARSE_OK)
         return false;
+    parser_stream_set_ast_observer(parser, analyze_ast_event, model);
 
     Lexer lexer;
     lexer_init(&lexer, source->data, source->length);
@@ -215,16 +229,6 @@ static bool write_ir(const Ast *ast, const SemanticModel *model, const char *out
     return valid;
 }
 
-static bool generate(const Ast *ast, const char *output)
-{
-    SemanticModel *model = NULL;
-    SemanticResult result = semantic_analyze(ast, NULL, &model);
-    print_semantic(&result, stdout);
-    bool valid = semantic_model_valid(model) && write_ir(ast, model, output);
-    semantic_model_destroy(model);
-    return valid;
-}
-
 int main(int argc, char **argv)
 {
     if (argc != 2 && argc != 3) {
@@ -243,9 +247,13 @@ int main(int argc, char **argv)
     Token *tokens = NULL;
     Ast *ast = NULL;
     ParseResult result;
+    SemanticModel *model = NULL;
+    SemanticStatus begin = semantic_model_begin(NULL, &model);
     SymbolTable table;
-    if (!read_program(&source, &tokens, &count, &result, &ast) || !symbol_table_init(&table)) {
+    if (!read_program(&source, model, &tokens, &count, &result, &ast) ||
+        !symbol_table_init(&table)) {
         fprintf(stderr, "Memoria insuficiente.\n");
+        semantic_model_destroy(model);
         ast_destroy(ast);
         free(tokens);
         source_free(&source);
@@ -262,17 +270,23 @@ int main(int argc, char **argv)
         putchar('\n');
         print_result(&result, tokens, count, stdout);
         if (result.status == PARSE_OK && ast != NULL) {
-            char *output = argc == 3 ? argv[2] : default_output(argv[1]);
-            if (output == NULL)
-                fprintf(stderr, "Memoria insuficiente.\n");
-            else if (generate(ast, output))
-                status = EXIT_SUCCESS;
-            if (output != argv[2])
-                free(output);
+            SemanticResult semantic = model ? semantic_model_finish(model, ast)
+                                            : (SemanticResult){.status = begin};
+            print_semantic(&semantic, stdout);
+            if (semantic_model_valid(model)) {
+                char *output = argc == 3 ? argv[2] : default_output(argv[1]);
+                if (output == NULL)
+                    fprintf(stderr, "Memoria insuficiente.\n");
+                else if (write_ir(ast, model, output))
+                    status = EXIT_SUCCESS;
+                if (output != argv[2])
+                    free(output);
+            }
         }
     }
 
     symbol_table_free(&table);
+    semantic_model_destroy(model);
     ast_destroy(ast);
     free(tokens);
     source_free(&source);
