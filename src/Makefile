@@ -223,7 +223,7 @@ test-semantic-sanitize:
 
 # Each test/codegen/NAME.csim is compiled, checked by opt, run by lli with
 # NAME.in as input (if present) and compared with NAME.out.
-.PHONY: test-codegen test-native
+.PHONY: test-codegen test-native test-equivalence
 $(BUILD_DIR)/codegen_test$(EXEEXT): test/codegen_test.c $(CODEGEN) $(SEMANTIC_ANALYSIS) $(SEMANTIC_HEADERS) $(PARSER) $(LEXER) $(SEMANTIC) $(HEADERS) | $(BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG test/codegen_test.c $(CODEGEN) $(SEMANTIC_ANALYSIS) $(PARSER) $(LEXER) $(SEMANTIC) $(LDFLAGS) $(LDLIBS) -lm -o "$@"
 test-codegen-unit: $(BUILD_DIR)/codegen_test$(EXEEXT)
@@ -234,6 +234,9 @@ test-codegen: test-codegen-unit build
 
 test-native: build
 	$(PYTHON) -B tools/checks.py native --compiler "$(BUILD_DIR)/sempilador$(EXEEXT)" --directory "$(BUILD_DIR)" $(NATIVE_TOOLS)
+
+test-equivalence: build
+	$(PYTHON) -B tools/checks.py equivalence --compiler "$(BUILD_DIR)/sempilador$(EXEEXT)" --baseline "$(BASELINE)" --directory "$(BUILD_DIR)" $(NATIVE_TOOLS)
 
 test-build-system:
 	$(PYTHON) -B test/makefile_test.py --make "$(MAKE)" --cc "$(CC)" --cflags="$(CFLAGS)" --shell "$(SHELL)"
