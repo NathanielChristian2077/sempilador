@@ -33,6 +33,8 @@ struct AstBuilder {
     Value *values;
     size_t count, value_capacity;
     NodeId root;
+    ParserAstObserver observer;
+    void *observer_context;
 };
 static SourceSpan join(SourceSpan a, SourceSpan b)
 {
@@ -452,6 +454,8 @@ static bool complete(ParserStream *p)
         if (!reserve(p, (void **)&b->values, &b->value_capacity, b->count + 1, sizeof(*b->values)))
             break;
         b->values[b->count++] = result;
+        if (b->observer && rule.lhs == LL1_NT_DECFUNCAO && result.node != AST_NODE_NONE)
+            b->observer(b->observer_context, PARSER_AST_FUNCTION_COMPLETE, b->ast, result.node);
     }
     return check(p);
 }
@@ -521,7 +525,12 @@ bool parser_ast_token(ParserStream *p, Token token)
     } else
         v.token.begin = NULL;
     b->values[b->count++] = v;
-    return complete(p);
+    if (!complete(p))
+        return false;
+    /* The grammar only matches TOK_MAIN as the start of PRINCIPAL. */
+    if (b->observer && token.kind == TOK_MAIN)
+        b->observer(b->observer_context, PARSER_AST_MAIN_STARTED, b->ast, AST_NODE_NONE);
+    return true;
 }
 void parser_ast_discard(ParserStream *p)
 {
@@ -549,6 +558,15 @@ ParseStatus parser_stream_create_ast(ParserStream **out, const ParserConfig *con
     }
     return status;
 }
+bool parser_stream_set_ast_observer(ParserStream *p, ParserAstObserver observer, void *context)
+{
+    if (!p || !p->ast_builder || p->next_index != 0 || p->flow != PARSER_NEED_TOKEN)
+        return false;
+    p->ast_builder->observer = observer;
+    p->ast_builder->observer_context = context;
+    return true;
+}
+
 Ast *parser_stream_take_ast(ParserStream *p)
 {
     if (!p || p->flow != PARSER_FINISHED || p->result.status != PARSE_OK || !p->ast_builder)
