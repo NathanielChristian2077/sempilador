@@ -52,30 +52,50 @@ static const char *const token_spelling[] = {
     [TOK_COMMENT]   = "comentario"
 };
 
-/* Collect tokens up to EOF, keeping invalid ones for the parser. */
-static Token *lex_all(const SourceBuffer *source, size_t *count)
+/* Keep the CLI listing and diagnostic lexemes while parsing each token once. */
+static bool append_token(Token **tokens, size_t *count, size_t *capacity, Token token)
 {
-    size_t capacity = 256;
-    Token *tokens = malloc(capacity * sizeof(Token));
-    if (tokens == NULL)
-        return NULL;
+    if (*count == *capacity) {
+        if (*capacity > SIZE_MAX / 2 / sizeof(Token))
+            return false;
+        size_t next = *capacity ? *capacity * 2 : 256;
+        Token *grown = realloc(*tokens, next * sizeof(*grown));
+        if (grown == NULL)
+            return false;
+        *tokens = grown;
+        *capacity = next;
+    }
+    (*tokens)[(*count)++] = token;
+    return true;
+}
+
+static bool read_program(const SourceBuffer *source, Token **tokens, size_t *count,
+                         ParseResult *result, Ast **ast)
+{
+    ParserStream *parser = NULL;
+    if (parser_stream_create_ast(&parser, NULL, 0) != PARSE_OK)
+        return false;
+
     Lexer lexer;
     lexer_init(&lexer, source->data, source->length);
-    *count = 0;
+    size_t capacity = 0;
+    ParserFlow flow = PARSER_NEED_TOKEN;
+    Token token;
     do {
-        if (*count == capacity) {
-            Token *grown = capacity > SIZE_MAX / 2 / sizeof(Token) ? NULL :
-                           realloc(tokens, capacity * 2 * sizeof(Token));
-            if (grown == NULL) {
-                free(tokens);
-                return NULL;
-            }
-            tokens = grown;
-            capacity *= 2;
+        token = lexer_next(&lexer);
+        if (!append_token(tokens, count, &capacity, token)) {
+            parser_stream_destroy(parser);
+            return false;
         }
-        tokens[(*count)++] = lexer_next(&lexer);
-    } while (tokens[*count - 1].kind != TOK_EOF);
-    return tokens;
+        if (flow == PARSER_NEED_TOKEN)
+            flow = parser_stream_feed(parser, token).flow;
+    } while (token.kind != TOK_EOF);
+
+    parser_stream_finish(parser);
+    *ast = parser_stream_take_ast(parser);
+    *result = *parser_stream_result(parser);
+    parser_stream_destroy(parser);
+    return true;
 }
 
 static void print_tokens(const Token *tokens, size_t count, FILE *stream)
@@ -94,6 +114,12 @@ static void print_diagnostic(const ParseDiagnostic *error, const Token *tokens,
 {
     if (error->has_location)
         fprintf(stream, "Linha %" PRIu32 ", coluna %" PRIu32 ": ", error->line, error->column);
+    if (error->status == PARSE_NO_MEMORY || error->status == PARSE_LIMIT_EXCEEDED) {
+        fprintf(stream, "%s.\n", error->status == PARSE_NO_MEMORY
+                    ? "memoria insuficiente na analise sintatica"
+                    : "limite de recursos da analise sintatica excedido");
+        return;
+    }
     if (error->status == PARSE_INVALID_INPUT) {
         fprintf(stream, "entrada invalida para o parser.\n");
         return;
@@ -176,32 +202,26 @@ static char *default_output(const char *input)
     return path;
 }
 
-/* Build the AST, check it and write LLVM IR when the program is valid. */
-static bool generate(const Token *tokens, size_t count, const char *output)
+static bool write_ir(const Ast *ast, const SemanticModel *model, const char *output)
 {
-    Ast *ast = NULL;
-    ParseResult parsed = parser_parse_ast(tokens, count, 0, &ast);
-    if (parsed.status != PARSE_OK || ast == NULL) {
-        fprintf(stderr, "Nao foi possivel construir a AST.\n");
-        ast_destroy(ast);
-        return false;
-    }
+    FILE *out = fopen(output, "wb");
+    bool valid = out != NULL && codegen_emit(ast, model, out);
+    if (out != NULL && fclose(out) != 0)
+        valid = false;
+    if (valid)
+        printf("Codigo LLVM gerado em %s\n", output);
+    else
+        fprintf(stderr, "Nao foi possivel gravar '%s'.\n", output);
+    return valid;
+}
+
+static bool generate(const Ast *ast, const char *output)
+{
     SemanticModel *model = NULL;
     SemanticResult result = semantic_analyze(ast, NULL, &model);
     print_semantic(&result, stdout);
-    bool valid = semantic_model_valid(model);
-    if (valid) {
-        FILE *out = fopen(output, "wb");
-        valid = out != NULL && codegen_emit(ast, model, out);
-        if (out != NULL && fclose(out) != 0)
-            valid = false;
-        if (valid)
-            printf("Codigo LLVM gerado em %s\n", output);
-        else
-            fprintf(stderr, "Nao foi possivel gravar '%s'.\n", output);
-    }
+    bool valid = semantic_model_valid(model) && write_ir(ast, model, output);
     semantic_model_destroy(model);
-    ast_destroy(ast);
     return valid;
 }
 
@@ -220,10 +240,13 @@ int main(int argc, char **argv)
     }
 
     size_t count = 0;
-    Token *tokens = lex_all(&source, &count);
+    Token *tokens = NULL;
+    Ast *ast = NULL;
+    ParseResult result;
     SymbolTable table;
-    if (tokens == NULL || !symbol_table_init(&table)) {
+    if (!read_program(&source, &tokens, &count, &result, &ast) || !symbol_table_init(&table)) {
         fprintf(stderr, "Memoria insuficiente.\n");
+        ast_destroy(ast);
         free(tokens);
         source_free(&source);
         return EXIT_FAILURE;
@@ -237,13 +260,12 @@ int main(int argc, char **argv)
         putchar('\n');
         symbol_table_print(&table, stdout);
         putchar('\n');
-        ParseResult result = parser_parse(tokens, count);
         print_result(&result, tokens, count, stdout);
-        if (result.status == PARSE_OK) {
+        if (result.status == PARSE_OK && ast != NULL) {
             char *output = argc == 3 ? argv[2] : default_output(argv[1]);
             if (output == NULL)
                 fprintf(stderr, "Memoria insuficiente.\n");
-            else if (generate(tokens, count, output))
+            else if (generate(ast, output))
                 status = EXIT_SUCCESS;
             if (output != argv[2])
                 free(output);
@@ -251,6 +273,7 @@ int main(int argc, char **argv)
     }
 
     symbol_table_free(&table);
+    ast_destroy(ast);
     free(tokens);
     source_free(&source);
     return status;
