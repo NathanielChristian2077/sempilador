@@ -173,6 +173,14 @@ void ast_destroy(Ast *ast);
  * The AST allocator context must outlive the transferred tree. */
 ParseStatus parser_stream_create_ast(ParserStream **out, const ParserConfig *config,
                                      uint32_t source);
+typedef enum { PARSER_AST_FUNCTION_COMPLETE, PARSER_AST_MAIN_STARTED } ParserAstEvent;
+typedef void (*ParserAstObserver)(void *context, ParserAstEvent event, const Ast *ast, NodeId node);
+
+/* Set an optional observer before the first feed. It runs synchronously inside
+ * feed, may read the partial AST for the duration of the call, and must not
+ * reenter the stream. MAIN_STARTED has no node yet (AST_NODE_NONE). */
+bool parser_stream_set_ast_observer(ParserStream *stream, ParserAstObserver observer, void *context);
+
 Ast *parser_stream_take_ast(ParserStream *stream);
 ParseResult parser_parse_ast(const Token *tokens, size_t count, uint32_t source, Ast **out);
 

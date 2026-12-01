@@ -321,6 +321,63 @@ static void invalid_inputs(void)
     assert(parser_stream_result(p)->status == PARSE_INVALID_INPUT && !parser_stream_take_ast(p));
     parser_stream_destroy(p);
 }
+typedef struct {
+    TokenKind token;
+    size_t index;
+    NodeId functions[2];
+    size_t function_count;
+    bool main_started;
+} AstEvents;
+
+static void observe_ast(void *context, ParserAstEvent event, const Ast *ast, NodeId id)
+{
+    AstEvents *events = context;
+    assert(ast_root(ast) == AST_NODE_NONE);
+    if (event == PARSER_AST_FUNCTION_COMPLETE) {
+        assert(events->token == TOK_RBRACE && !events->main_started);
+        assert(events->function_count < 2);
+        const AstNode *function = node(ast, id, AST_FUNCTION_DECL);
+        assert(function->span.last_token == events->index + 1);
+        node(ast, function->as.function.body, AST_BLOCK);
+        events->functions[events->function_count++] = id;
+    } else {
+        assert(event == PARSER_AST_MAIN_STARTED && events->token == TOK_MAIN);
+        assert(id == AST_NODE_NONE && !events->main_started);
+        events->main_started = true;
+    }
+}
+
+static void observe_program(const char *input, size_t expected_functions, bool valid)
+{
+    ParserStream *p = NULL;
+    AstEvents events = {0};
+    assert(parser_stream_create_ast(&p, NULL, 17) == PARSE_OK);
+    assert(parser_stream_set_ast_observer(p, observe_ast, &events));
+    Lexer lexer;
+    lexer_init(&lexer, input, strlen(input));
+    for (;;) {
+        Token token = lexer_next(&lexer);
+        events.token = token.kind;
+        ParserStep step = parser_stream_feed(p, token);
+        assert(step.consumed);
+        assert(!parser_stream_set_ast_observer(p, observe_ast, &events));
+        ++events.index;
+        if (step.flow != PARSER_NEED_TOKEN)
+            break;
+    }
+    assert(events.function_count == expected_functions && events.main_started == valid);
+    Ast *ast = parser_stream_take_ast(p);
+    assert((ast != NULL) == valid);
+    if (ast) {
+        const AstNode *program = node(ast, ast_root(ast), AST_PROGRAM);
+        assert(program->as.program.functions.count == events.function_count);
+        for (size_t i = 0; i < events.function_count; ++i)
+            assert(program->as.program.functions.items[i] == events.functions[i]);
+    }
+    ast_destroy(ast);
+    parser_stream_destroy(p);
+}
+
 static void manual(void)
 {
     Ast *a = NULL;
@@ -358,6 +415,9 @@ int main(void)
     controls();
     positions_and_lifetime();
     invalid_inputs();
+    observe_program("void f(){if(1<2){}} // between functions\nvoid g(){} main(){}", 2, true);
+    observe_program("main(){}", 0, true);
+    observe_program("void f(){} void g(){x=;} main(){}", 1, false);
     manual();
     for (size_t i = 0; i < AST_KIND_COUNT; ++i)
         assert(covered[i]);
