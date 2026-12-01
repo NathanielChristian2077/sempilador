@@ -65,10 +65,15 @@ Se o GNU Make estiver instalado como `make`, substituir `mingw32-make` por
 | `make test-core` | Testes C, CLI e geração das tabelas LL(1); dispensa `opt` e `lli` |
 | `make test` | Testes do frontend e do gerador, incluindo verificação e execução do LLVM IR |
 | `make test-native` | Verifica o IR original e otimizado e compara a saída dos executáveis com a suíte existente |
+| `make test-equivalence BASELINE=/caminho/sempilador` | Compara diagnósticos, LLVM IR e execução nativa com o compilador de referência |
 | `make test-build-system` | Build limpo sem re2c, timestamps e diagnóstico de lexer ausente |
 | `make test-sanitize` | Suíte completa com ASan e UBSan; requer suporte do compilador |
 | `make check-generated` | Compara o lexer versionado com a saída do re2c |
 | `make clean` | Remove o diretório de compilação |
+
+Para reproduzir a comparação do frontend incremental, compile o commit
+`ad4161c` da etapa 3 em outro diretório e passe o caminho absoluto do
+executável em `BASELINE`. Use a mesma configuração de build nas duas versões.
 
 `make -C src <alvo>` permanece disponível. Em `make run`, `make run-llvm` e
 `make compile`, o caminho de entrada em `FILE` é relativo ao diretório onde
