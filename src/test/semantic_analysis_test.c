@@ -348,6 +348,88 @@ static void diagnostics(void)
     for (unsigned j = 0; j <= SEM_DIAG_INVALID_AST; ++j)
         assert(strlen(semantic_diagnostic_message((SemanticDiagnosticCode)j)) > 4);
 }
+typedef struct {
+    SemanticModel *model;
+    TokenKind token;
+    NodeId call;
+    SymbolId callee;
+    size_t registered;
+    bool checked;
+} IncrementalCheck;
+
+static void advance_semantics(void *context, ParserAstEvent event, const Ast *ast, NodeId id)
+{
+    IncrementalCheck *check = context;
+    SemanticModel *m = check->model;
+    assert(!semantic_model_result(m)->complete);
+    if (event == PARSER_AST_FUNCTION_COMPLETE) {
+        assert(check->token == TOK_RBRACE);
+        semantic_model_register_function(m, ast, id);
+        const AstNode *function = ast_node(ast, id);
+        assert(semantic_model_info(m, id)->state == SEM_VALID);
+        assert(semantic_model_info(m, function->as.function.body)->state == SEM_UNANALYZED);
+        if (check->registered++ == 0) {
+            check->call = first_kind(ast, AST_CALL);
+            assert(semantic_resolve(semantic_model_symbols(m), "g", 1) == SYMBOL_ID_NONE);
+        } else {
+            check->callee = semantic_model_info(m, id)->symbol;
+        }
+    } else {
+        assert(event == PARSER_AST_MAIN_STARTED && check->token == TOK_MAIN);
+        assert(check->registered == 2 && check->callee != SYMBOL_ID_NONE);
+        assert(semantic_model_info(m, check->call)->state == SEM_UNANALYZED);
+        semantic_model_check_functions(m, ast);
+        assert(semantic_model_info(m, check->call)->symbol == check->callee);
+        assert(!semantic_model_valid(m));
+        check->checked = true;
+    }
+}
+
+static void incremental_analysis(void)
+{
+    char input[1800] = "int f(){int x;x=func g();return x;} int g(){return 1;} main(){int x;";
+    for (size_t i = 0; i < 100; ++i)
+        strcat(input, "x=x+1;");
+    strcat(input, "x=func f();}");
+
+    IncrementalCheck check = {.call = AST_NODE_NONE, .callee = SYMBOL_ID_NONE};
+    assert(semantic_model_begin(NULL, &check.model) == SEMANTIC_OK);
+    ParserStream *stream = NULL;
+    assert(parser_stream_create_ast(&stream, NULL, 7) == PARSE_OK);
+    assert(parser_stream_set_ast_observer(stream, advance_semantics, &check));
+    Lexer lexer;
+    lexer_init(&lexer, input, strlen(input));
+    for (;;) {
+        Token token = lexer_next(&lexer);
+        check.token = token.kind;
+        ParserStep step = parser_stream_feed(stream, token);
+        assert(step.consumed);
+        if (token.kind == TOK_EOF) {
+            assert(check.checked && step.flow == PARSER_FINISHED);
+            break;
+        }
+        assert(step.flow == PARSER_NEED_TOKEN);
+    }
+
+    Ast *ast = parser_stream_take_ast(stream);
+    assert(ast && !semantic_model_valid(check.model));
+    assert(semantic_model_finish(check.model, ast).status == SEMANTIC_OK);
+    assert(semantic_model_valid(check.model));
+    assert(semantic_model_info(check.model, check.call)->symbol == check.callee);
+    SemanticModel *batch = NULL;
+    assert(semantic_analyze(ast, NULL, &batch).status == SEMANTIC_OK);
+    for (NodeId i = 0; i < ast_count(ast); ++i) {
+        const SemanticInfo *a = semantic_model_info(check.model, i);
+        const SemanticInfo *b = semantic_model_info(batch, i);
+        assert(a->state == b->state && a->type_state == b->type_state);
+        assert(a->scope == b->scope && a->symbol == b->symbol);
+    }
+    semantic_model_destroy(batch);
+    semantic_model_destroy(check.model);
+    ast_destroy(ast);
+    parser_stream_destroy(stream);
+}
+
 int main(void)
 {
     contract_examples();
@@ -355,6 +437,7 @@ int main(void)
     additional_rules();
     model_data();
     diagnostics();
+    incremental_analysis();
     printf("semantic_analysis_test: %zu contract/operator cases + model and diagnostic checks OK\n",
            checks);
 }

@@ -11,15 +11,20 @@ struct SemanticModel {
     ParserAllocator allocator;
     SemanticTable symbols;
     SemanticEntry *entries;
-    size_t count;
+    size_t count, capacity;
+    NodeId *functions;
+    size_t function_count, function_capacity;
     SemanticResult result;
-    bool stopped;
+    bool stopped, bodies_checked;
+    bool invalid_declarations, function_body_error;
 };
 void semantic_stop(SemanticModel *m, SemanticStatus status);
 void semantic_report(SemanticModel *m, NodeId id, SemanticDiagnosticCode code, NodeId related,
                      SourceSpan span);
 SemanticInfo *semantic_info(SemanticModel *m, NodeId id);
-void semantic_check(SemanticModel *m);
+void semantic_check_signature(SemanticModel *m, NodeId id);
+void semantic_check_body(SemanticModel *m, NodeId id);
+void semantic_check_program(SemanticModel *m);
 bool semantic_integer(AstText text, uint64_t maximum, uint64_t *out);
 SemanticStatus semantic_decimal(AstText text, double *out);
 void semantic_fold_unary(SemanticModel *m, const AstNode *n);

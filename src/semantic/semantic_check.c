@@ -6,7 +6,7 @@ typedef struct {
     size_t depth, scope_count;
     ScopeId scopes[SEMANTIC_MAX_DEPTH + 1];
     SemanticType return_type;
-    bool return_type_valid, invalid_declarations;
+    bool return_type_valid;
 } Check;
 static const AstNode *node(Check *c, NodeId id)
 {
@@ -110,7 +110,7 @@ static bool declared_type(Check *c, NodeId id, TypeSyntax syntax)
             if (!semantic_integer(syntax.dimensions[k].lexeme, SIZE_MAX, &value) || !value) {
                 report(c, id, SEM_DIAG_DIMENSION, AST_NODE_NONE, syntax.dimensions[k].span);
                 invalid(c, id);
-                c->invalid_declarations = true;
+                c->m->invalid_declarations = true;
                 return false;
             }
             dims[k] = (size_t)value;
@@ -119,7 +119,7 @@ static bool declared_type(Check *c, NodeId id, TypeSyntax syntax)
     if (!type_valid(t)) {
         report(c, id, SEM_DIAG_DIMENSION, AST_NODE_NONE, syntax.span);
         invalid(c, id);
-        c->invalid_declarations = true;
+        c->m->invalid_declarations = true;
         return false;
     }
     i->type = concrete(t);
@@ -149,7 +149,7 @@ static bool declare(Check *c, NodeId id, SymbolDeclaration declaration)
         return false;
     }
     if (result == SYMBOL_DUPLICATE) {
-        c->invalid_declarations = true;
+        c->m->invalid_declarations = true;
         report(c, id, SEM_DIAG_DUPLICATE, AST_NODE_NONE,
                node(c, id)->kind == AST_FUNCTION_DECL ? node(c, id)->as.function.name.span
                                                       : node(c, id)->as.declaration.name.span);
@@ -160,43 +160,43 @@ static bool declare(Check *c, NodeId id, SymbolDeclaration declaration)
     use_owned_type(c, id, semantic_symbol(&c->m->symbols, symbol)->type);
     return true;
 }
-static void signatures(Check *c, AstList functions)
+void semantic_check_signature(SemanticModel *m, NodeId id)
 {
-    for (size_t j = 0; j < functions.count && !c->m->stopped; ++j) {
-        const AstNode *n = node(c, functions.items[j]);
-        SemanticInfo *i = info(c, n->id);
-        i->scope = SCOPE_GLOBAL;
-        bool valid = declared_type(c, n->id, n->as.function.return_type);
-        AstList params = n->as.function.parameters;
-        Type *types = NULL;
-        if (params.count && !c->m->stopped) {
-            if (params.count > SIZE_MAX / sizeof(*types)) {
-                semantic_stop(c->m, SEMANTIC_LIMIT_EXCEEDED);
-                break;
-            }
-            types = allocate(c, params.count * sizeof(*types));
+    Check c = {.m = m};
+    const AstNode *n = node(&c, id);
+    SemanticInfo *i = info(&c, id);
+    i->scope = SCOPE_GLOBAL;
+    bool valid = declared_type(&c, id, n->as.function.return_type);
+    AstList params = n->as.function.parameters;
+    Type *types = NULL;
+    if (params.count && !m->stopped) {
+        if (params.count > SIZE_MAX / sizeof(*types)) {
+            semantic_stop(m, SEMANTIC_LIMIT_EXCEEDED);
+            return;
         }
-        for (size_t k = 0; k < params.count && !c->m->stopped; ++k) {
-            const AstNode *p = node(c, params.items[k]);
-            if (!declared_type(c, p->id, p->as.declaration.type))
-                valid = false;
-            types[k] = info(c, p->id)->type.concrete;
-        }
-        if (valid && !c->m->stopped) {
-            AstName name = n->as.function.name;
-            SymbolDeclaration d = {
-                name.text.data, name.text.length, SYMBOL_FUNCTION, i->type.concrete,
-                types,          params.count,     name.span.line,  name.span.column};
-            if (declare(c, n->id, d)) {
-                const SemanticSymbol *s = semantic_symbol(&c->m->symbols, i->symbol);
-                for (size_t k = 0; k < params.count; ++k)
-                    use_owned_type(c, params.items[k], s->parameters[k]);
-            }
-        } else
-            i->state = SEM_ERROR;
-        if (types)
-            c->m->allocator.release(c->m->allocator.context, types);
+        types = allocate(&c, params.count * sizeof(*types));
     }
+    for (size_t k = 0; k < params.count && !m->stopped; ++k) {
+        const AstNode *p = node(&c, params.items[k]);
+        if (!declared_type(&c, p->id, p->as.declaration.type))
+            valid = false;
+        types[k] = info(&c, p->id)->type.concrete;
+    }
+    if (valid && !m->stopped) {
+        AstName name = n->as.function.name;
+        SymbolDeclaration d = {
+            name.text.data, name.text.length, SYMBOL_FUNCTION, i->type.concrete,
+            types,          params.count,     name.span.line,  name.span.column};
+        if (declare(&c, id, d)) {
+            const SemanticSymbol *s = semantic_symbol(&m->symbols, i->symbol);
+            for (size_t k = 0; k < params.count; ++k)
+                use_owned_type(&c, params.items[k], s->parameters[k]);
+        }
+    } else {
+        i->state = SEM_ERROR;
+    }
+    if (types)
+        m->allocator.release(m->allocator.context, types);
 }
 static AstName declaration_name(const AstNode *n)
 {
@@ -206,7 +206,7 @@ static AstName declaration_name(const AstNode *n)
  * dependent uses do not become spurious "undeclared" errors or resolve outside. */
 static bool unavailable(Check *c, AstName name, const SemanticSymbol *resolved)
 {
-    if (!c->invalid_declarations)
+    if (!c->m->invalid_declarations)
         return false;
     size_t resolved_depth = 0;
     if (resolved)
@@ -605,38 +605,38 @@ static bool block(Check *c, NodeId id, AstList parameters, NodeId owner)
     --c->depth;
     return returns;
 }
-void semantic_check(SemanticModel *m)
+void semantic_check_body(SemanticModel *m, NodeId id)
 {
-    Check c = {.m = m, .scope_count = 1, .scopes = {SCOPE_GLOBAL}};
+    const AstNode *fn = ast_node(m->ast, id);
+    SemanticInfo *f = semantic_info(m, id);
+    Check c = {.m = m, .scope_count = 1, .scopes = {SCOPE_GLOBAL},
+               .return_type = f->type, .return_type_valid = f->type_state == SEM_VALID};
+    bool returns = block(&c, fn->as.function.body, fn->as.function.parameters, id);
+    if (!m->stopped && c.return_type_valid && !scalar(c.return_type, TYPE_VOID) && !returns)
+        report(&c, id, SEM_DIAG_MISSING_RETURN, fn->as.function.body, fn->as.function.name.span);
+    if (info(&c, fn->as.function.body)->state == SEM_ERROR)
+        f->state = SEM_ERROR;
+    if (f->state == SEM_ERROR)
+        m->function_body_error = true;
+}
+
+void semantic_check_program(SemanticModel *m)
+{
     const AstNode *program = ast_node(m->ast, ast_root(m->ast));
     SemanticInfo *root = semantic_info(m, program->id);
-    root->state = SEM_VALID;
+    root->state = m->function_body_error ? SEM_ERROR : SEM_VALID;
     root->scope = SCOPE_GLOBAL;
-    signatures(&c, program->as.program.functions);
-    for (size_t j = 0; j < program->as.program.functions.count && !m->stopped; ++j) {
-        const AstNode *fn = node(&c, program->as.program.functions.items[j]);
-        SemanticInfo *f = info(&c, fn->id);
-        c.return_type = f->type;
-        c.return_type_valid = f->type_state == SEM_VALID;
-        bool returns = block(&c, fn->as.function.body, fn->as.function.parameters, fn->id);
-        if (!m->stopped && c.return_type_valid && !scalar(c.return_type, TYPE_VOID) && !returns)
-            report(&c, fn->id, SEM_DIAG_MISSING_RETURN, fn->as.function.body,
-                   fn->as.function.name.span);
-        if (info(&c, fn->as.function.body)->state == SEM_ERROR)
-            f->state = SEM_ERROR;
-        if (f->state == SEM_ERROR)
-            root->state = SEM_ERROR;
-    }
-    if (!m->stopped) {
-        const AstNode *main = node(&c, program->as.program.main);
-        SemanticInfo *entry = info(&c, main->id);
-        entry->state = SEM_VALID;
-        c.return_type = simple(TYPE_INT);
-        c.return_type_valid = true;
-        block(&c, main->as.main.body, (AstList){0}, main->id);
-        if (info(&c, main->as.main.body)->state == SEM_ERROR) {
-            entry->state = SEM_ERROR;
-            root->state = SEM_ERROR;
-        }
+    if (m->stopped)
+        return;
+
+    const AstNode *main = ast_node(m->ast, program->as.program.main);
+    SemanticInfo *entry = semantic_info(m, main->id);
+    entry->state = SEM_VALID;
+    Check c = {.m = m, .scope_count = 1, .scopes = {SCOPE_GLOBAL},
+               .return_type = simple(TYPE_INT), .return_type_valid = true};
+    block(&c, main->as.main.body, (AstList){0}, main->id);
+    if (info(&c, main->as.main.body)->state == SEM_ERROR) {
+        entry->state = SEM_ERROR;
+        root->state = SEM_ERROR;
     }
 }

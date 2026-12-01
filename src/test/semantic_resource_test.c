@@ -182,10 +182,60 @@ static void ownership_and_isolation(void)
            m.attempts == 0);
     ast_destroy(a);
 }
+static void stream_semantics(void *context, ParserAstEvent event, const Ast *ast, NodeId id)
+{
+    SemanticModel *model = context;
+    if (event == PARSER_AST_FUNCTION_COMPLETE)
+        semantic_model_register_function(model, ast, id);
+    else
+        semantic_model_check_functions(model, ast);
+}
+
+static SemanticStatus analyze_stream(const char *input, Memory *memory, bool valid)
+{
+    ParserAllocator allocator = {memory, allocate, release};
+    SemanticModel *model = NULL;
+    SemanticStatus status = semantic_model_begin(&allocator, &model);
+    ParserStream *parser = NULL;
+    assert(parser_stream_create_ast(&parser, NULL, 1) == PARSE_OK);
+    assert(parser_stream_set_ast_observer(parser, stream_semantics, model));
+    Lexer lexer;
+    lexer_init(&lexer, input, strlen(input));
+    while (parser_stream_feed(parser, lexer_next(&lexer)).flow == PARSER_NEED_TOKEN) {
+    }
+    Ast *ast = parser_stream_take_ast(parser);
+    assert((ast != NULL) == valid);
+    parser_stream_destroy(parser);
+    if (ast && model)
+        status = semantic_model_finish(model, ast).status;
+    semantic_model_destroy(model);
+    ast_destroy(ast);
+    assert(!memory->live && !memory->bytes);
+    return status;
+}
+
+static void incremental_failures(void)
+{
+    const char *valid = "int[2] f(int[2] x){return x;} int g(){return 1;} "
+                        "main(){int[2] a,b;b=func f(a);}";
+    Memory baseline = {.fail_at = SIZE_MAX};
+    assert(analyze_stream(valid, &baseline, true) == SEMANTIC_OK);
+    for (size_t i = 0; i < baseline.attempts; ++i) {
+        Memory memory = {.fail_at = i};
+        assert(analyze_stream(valid, &memory, true) == SEMANTIC_NO_MEMORY);
+    }
+
+    Memory memory = {.fail_at = SIZE_MAX};
+    analyze_stream("int f(){println(\"text\");return 1;} main(){x=;}", &memory, false);
+    printf("semantic_resource_test: %zu incremental allocation failures, all released\n",
+           baseline.attempts);
+}
+
 int main(void)
 {
     allocation_failures();
     limits_and_growth();
     ownership_and_isolation();
+    incremental_failures();
     puts("semantic_resource_test: OOM, depth, growth, dimensions, isolation OK");
 }
