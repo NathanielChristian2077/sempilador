@@ -1,16 +1,28 @@
 .DEFAULT_GOAL := build
-GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),build)
+CC = gcc
+CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2
+CPPFLAGS ?=
+LDFLAGS ?=
+LDLIBS ?=
+PREFIX ?= $(HOME)/.local
+COMPILER = src/bin/sempilador
+MODULES = source token lexer parser parser/generated symbol type semantic codegen
+SOURCES = src/main.c $(foreach module,$(MODULES),$(wildcard src/$(module)/*.c))
+HEADERS = $(foreach module,$(MODULES),$(wildcard src/$(module)/*.h))
 
-source_file = $(FILE)
-ifeq ($(OS),Windows_NT)
-source_file = $(subst \,/,$(FILE))
-source_drive = $(filter %:,$(firstword $(subst /, ,$(source_file))))
-endif
-# Preserve spaces in FILE when forwarding an input from the caller's directory.
-source_path = $(if $(or $(filter /%,$(firstword $(source_file))),$(source_drive)),$(source_file),$(CURDIR)/$(source_file))
+.PHONY: build install clean
+build: $(COMPILER)
 
-.PHONY: $(GOALS) forward
-$(GOALS): forward ;
+$(COMPILER): $(SOURCES) $(HEADERS) | src/bin
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -lm -o "$@"
 
-forward:
-	+$(MAKE) -C src $(GOALS) $(if $(FILE),FILE="$(source_path)")
+src/bin:
+	mkdir -p "$@"
+
+install: build
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/libexec/dor"
+	install -m 755 dor "$(DESTDIR)$(PREFIX)/bin/dor"
+	install -m 755 "$(COMPILER)" "$(DESTDIR)$(PREFIX)/libexec/dor/sempilador"
+
+clean:
+	rm -rf src/bin

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Compilador C-Simplificado: gera um executavel nativo otimizado."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+def frontend():
+    here = Path(__file__).resolve().parent
+    candidates = (
+        here / "src" / "bin" / "sempilador",
+        here.parent / "libexec" / "dor" / "sempilador",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("Compilador ausente. Execute make ou make install.")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="dor", description=__doc__)
+    parser.add_argument("source", type=Path, metavar="arquivo")
+    parser.add_argument("--emit-llvm", action="store_true",
+                        help="preserva o LLVM IR otimizado (.ll)")
+    parser.add_argument("--debug", action="store_true",
+                        help="preserva IR original, otimizado e diagnosticos")
+    parser.add_argument("-o", "--output-dir", type=Path, default=Path("exe"),
+                        help="diretorio de saida (padrao: exe)")
+    args = parser.parse_args()
+    if args.source.suffix.lower() not in (".csim", ".ccim"):
+        parser.error("a entrada deve ser um arquivo .csim ou .ccim")
+    if not args.source.is_file():
+        parser.error(f"arquivo nao encontrado: {args.source}")
+
+    name = args.source.stem
+    destination = args.output_dir.resolve()
+    clang = os.environ.get("CLANG", "clang")
+    opt = os.environ.get("OPT", "opt")
+
+    try:
+        compiler = frontend()
+        destination.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".dor-", dir=destination) as tmp:
+            work = Path(tmp)
+            raw = work / f"{name}.raw.ll"
+            ir = work / f"{name}.ll"
+            exe = work / f"{name}.exe"
+            log = work / f"{name}.log"
+            command = [compiler]
+            if not args.debug:
+                command.append("--quiet")
+            command.extend([args.source.resolve(), raw])
+            if args.debug:
+                result = subprocess.run(command, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT)
+                log.write_bytes(result.stdout)
+                if result.returncode:
+                    print(result.stdout.decode(errors="replace"), end="", file=os.sys.stderr)
+                    result.check_returncode()
+            else:
+                subprocess.run(command, check=True)
+
+            target = subprocess.check_output([clang, "-dumpmachine"], text=True).strip()
+            subprocess.run([opt, "-S", "-O2", f"-mtriple={target}", raw,
+                            "-o", ir], check=True)
+            subprocess.run([clang, ir, "-lm", "-o", exe], check=True)
+
+            artifacts = []
+            if args.debug:
+                artifacts.extend([raw, ir, log])
+            elif args.emit_llvm:
+                artifacts.append(ir)
+            artifacts.append(exe)
+            for artifact in artifacts:
+                artifact.replace(destination / artifact.name)
+    except subprocess.CalledProcessError as error:
+        parser.exit(1, f"{Path(error.cmd[0]).name} falhou (codigo {error.returncode}).\n")
+    except OSError as error:
+        parser.exit(1, f"Falha na compilacao: {error}\n")
+
+    for artifact in artifacts:
+        print(destination / artifact.name)
+
+
+if __name__ == "__main__":
+    main()

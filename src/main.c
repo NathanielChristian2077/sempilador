@@ -216,21 +216,27 @@ static char *default_output(const char *input)
     return path;
 }
 
-static bool write_ir(const Ast *ast, const SemanticModel *model, const char *output)
+static bool write_ir(const Ast *ast, const SemanticModel *model, const char *output, bool quiet)
 {
     FILE *out = fopen(output, "wb");
     bool valid = out != NULL && codegen_emit(ast, model, out);
     if (out != NULL && fclose(out) != 0)
         valid = false;
-    if (valid)
-        printf("Codigo LLVM gerado em %s\n", output);
-    else
+    if (valid) {
+        if (!quiet)
+            printf("Codigo LLVM gerado em %s\n", output);
+    } else
         fprintf(stderr, "Nao foi possivel gravar '%s'.\n", output);
     return valid;
 }
 
 int main(int argc, char **argv)
 {
+    bool quiet = argc > 1 && strcmp(argv[1], "--quiet") == 0;
+    if (quiet) {
+        --argc;
+        ++argv;
+    }
     if (argc != 2 && argc != 3) {
         fprintf(stderr, "uso: %s <arquivo> [saida.ll]\n", argv[0]);
         return EXIT_FAILURE;
@@ -261,23 +267,27 @@ int main(int argc, char **argv)
     }
 
     int status = EXIT_FAILURE;
-    if (!symbol_table_add_tokens(&table, tokens, count)) {
+    if (!quiet && !symbol_table_add_tokens(&table, tokens, count)) {
         fprintf(stderr, "Memoria insuficiente.\n");
     } else {
-        print_tokens(tokens, count, stdout);
-        putchar('\n');
-        symbol_table_print(&table, stdout);
-        putchar('\n');
-        print_result(&result, tokens, count, stdout);
+        if (!quiet) {
+            print_tokens(tokens, count, stdout);
+            putchar('\n');
+            symbol_table_print(&table, stdout);
+            putchar('\n');
+        }
+        if (!quiet || result.status != PARSE_OK)
+            print_result(&result, tokens, count, quiet ? stderr : stdout);
         if (result.status == PARSE_OK && ast != NULL) {
             SemanticResult semantic = model ? semantic_model_finish(model, ast)
                                             : (SemanticResult){.status = begin};
-            print_semantic(&semantic, stdout);
+            if (!quiet || semantic.status != SEMANTIC_OK)
+                print_semantic(&semantic, quiet ? stderr : stdout);
             if (semantic_model_valid(model)) {
                 char *output = argc == 3 ? argv[2] : default_output(argv[1]);
                 if (output == NULL)
                     fprintf(stderr, "Memoria insuficiente.\n");
-                else if (write_ir(ast, model, output))
+                else if (write_ir(ast, model, output, quiet))
                     status = EXIT_SUCCESS;
                 if (output != argv[2])
                     free(output);
