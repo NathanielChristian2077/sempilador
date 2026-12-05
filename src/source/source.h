@@ -1,7 +1,9 @@
 #ifndef SOURCE_H
 #define SOURCE_H
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 typedef struct {
     char *data;
@@ -18,6 +20,9 @@ typedef enum {
 } SourceResult;
 
 SourceResult source_load(const char *path, SourceBuffer *out);
+
+/* Open a binary file. Windows paths are UTF-8. */
+FILE *source_open_file(const char *path, bool writing);
 
 void source_free(SourceBuffer *source);
 

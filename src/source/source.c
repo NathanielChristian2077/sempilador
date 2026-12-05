@@ -4,6 +4,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+FILE *source_open_file(const char *path, bool writing)
+{
+#ifdef _WIN32
+    int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (length == 0)
+        return NULL;
+    wchar_t *wide = malloc((size_t)length * sizeof(*wide));
+    if (wide == NULL)
+        return NULL;
+    FILE *file = NULL;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, length) != 0)
+        file = _wfopen(wide, writing ? L"wb" : L"rb");
+    free(wide);
+    return file;
+#else
+    return fopen(path, writing ? "wb" : "rb");
+#endif
+}
+
 SourceResult source_load(const char *path, SourceBuffer *out) {
     if (path == NULL ||out == NULL)
         return SOURCE_ERR_OPEN;
@@ -11,7 +34,7 @@ SourceResult source_load(const char *path, SourceBuffer *out) {
     out -> data = NULL;
     out -> length = 0;
 
-    FILE *file = fopen(path, "rb");
+    FILE *file = source_open_file(path, false);
     if (file == NULL)
         return SOURCE_ERR_OPEN;
 

@@ -10,6 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 static const char *const token_spelling[] = {
     [TOK_EOF]       = "fim de arquivo",
     [TOK_INVALID]   = "token invalido",
@@ -218,7 +222,7 @@ static char *default_output(const char *input)
 
 static bool write_ir(const Ast *ast, const SemanticModel *model, const char *output, bool quiet)
 {
-    FILE *out = fopen(output, "wb");
+    FILE *out = source_open_file(output, true);
     bool valid = out != NULL && codegen_emit(ast, model, out);
     if (out != NULL && fclose(out) != 0)
         valid = false;
@@ -230,7 +234,7 @@ static bool write_ir(const Ast *ast, const SemanticModel *model, const char *out
     return valid;
 }
 
-int main(int argc, char **argv)
+static int compile(int argc, char **argv)
 {
     bool quiet = argc > 1 && strcmp(argv[1], "--quiet") == 0;
     if (quiet) {
@@ -302,3 +306,43 @@ int main(int argc, char **argv)
     source_free(&source);
     return status;
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv)
+{
+    char **utf8 = calloc((size_t)argc + 1, sizeof(*utf8));
+    if (utf8 == NULL) {
+        fprintf(stderr, "Memoria insuficiente.\n");
+        return EXIT_FAILURE;
+    }
+
+    int converted = 0;
+    while (converted < argc) {
+        int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+                                         argv[converted], -1, NULL, 0, NULL, NULL);
+        if (length == 0)
+            break;
+        utf8[converted] = malloc((size_t)length);
+        if (utf8[converted] == NULL ||
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[converted], -1,
+                                utf8[converted], length, NULL, NULL) == 0)
+            break;
+        ++converted;
+    }
+
+    int status = EXIT_FAILURE;
+    if (converted == argc)
+        status = compile(argc, utf8);
+    else
+        fprintf(stderr, "Nao foi possivel converter os argumentos para UTF-8.\n");
+    for (int i = 0; i < argc; ++i)
+        free(utf8[i]);
+    free(utf8);
+    return status;
+}
+#else
+int main(int argc, char **argv)
+{
+    return compile(argc, argv);
+}
+#endif

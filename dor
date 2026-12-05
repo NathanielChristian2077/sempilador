@@ -4,22 +4,29 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 
 def frontend():
     here = Path(__file__).resolve().parent
+    name = "sempilador.exe" if os.name == "nt" else "sempilador"
     candidates = (
-        here / "src" / "bin" / "sempilador",
-        here.parent / "libexec" / "dor" / "sempilador",
+        here / "src" / "bin" / name,
+        here.parent / "libexec" / "dor" / name,
     )
     for candidate in candidates:
         if candidate.is_file():
             return candidate
-    raise FileNotFoundError("Compilador ausente. Execute make ou make install.")
+    make = "mingw32-make" if os.name == "nt" else "make"
+    raise FileNotFoundError(f"Compilador ausente. Execute {make} ou {make} install.")
 
 
 def main():
+    if os.name == "nt":
+        # Redirected Windows streams can default to a legacy code page.
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(prog="dor", description=__doc__)
     parser.add_argument("source", type=Path, metavar="arquivo")
     parser.add_argument("--emit-llvm", action="store_true",
@@ -57,7 +64,7 @@ def main():
                                         stderr=subprocess.STDOUT)
                 log.write_bytes(result.stdout)
                 if result.returncode:
-                    print(result.stdout.decode(errors="replace"), end="", file=os.sys.stderr)
+                    print(result.stdout.decode(errors="replace"), end="", file=sys.stderr)
                     result.check_returncode()
             else:
                 subprocess.run(command, check=True)

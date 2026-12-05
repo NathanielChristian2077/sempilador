@@ -4,7 +4,9 @@ Compilador de C-Simplificado implementado em C11. O comando `dor` realiza
 análise léxica, sintática e semântica, geração de LLVM IR, otimização
 (`opt -O2`) e geração de um executável nativo com Clang.
 
-## Requisitos (Linux)
+## Linux
+
+### Requisitos
 
 - GCC ou Clang com suporte a C11;
 - GNU Make e Python 3.9 ou superior;
@@ -14,7 +16,7 @@ análise léxica, sintática e semântica, geração de LLVM IR, otimização
 As ferramentas devem estar disponíveis no `PATH`. O lexer e as tabelas
 LL(1) já estão versionados; não é necessário instalar re2c nem regenerar o parser.
 
-## Instalação
+### Instalação
 
 Na raiz do repositório:
 
@@ -30,6 +32,36 @@ no `PATH`.
 Para utilizar sem instalar, execute `make` e substitua `dor` por `./dor`
 a partir da raiz do repositório.
 
+## Windows
+
+Instale o [MSYS2](https://www.msys2.org/). No terminal **MSYS2 CLANG64**,
+atualize o ambiente e instale a toolchain nativa:
+
+```sh
+pacman -Syu
+pacman -S --needed mingw-w64-clang-x86_64-{clang,llvm,make,python}
+```
+
+Se a atualização pedir para fechar o terminal, reabra o CLANG64 e execute
+`pacman -Syu` novamente antes de instalar os pacotes.
+
+No PowerShell, na raiz do repositório, ajuste o caminho para a sua instalação
+do MSYS2 e instale o `dor`:
+
+```powershell
+$env:Path = "C:\msys64\clang64\bin;$env:Path"
+mingw32-make install
+$env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+
+dor programa.csim
+.\exe\programa.exe
+```
+
+A instalação padrão usa `%USERPROFILE%\.local`. Para usar `dor` em novas
+sessões do PowerShell ou do CMD, adicione os dois diretórios acima ao
+`Path` de usuário do Windows. Para usar diretamente da raiz do repositório,
+execute `mingw32-make` e chame `.\dor.cmd programa.csim`.
+
 ## Uso
 
 Crie um arquivo `programa.csim`:
@@ -40,7 +72,7 @@ main() {
 }
 ```
 
-Compile e execute:
+Compile e execute no Linux:
 
 ```sh
 dor programa.csim
@@ -71,8 +103,8 @@ zero. Uma falha do frontend, otimizador ou linker não substitui os arquivos
 de uma compilação anterior. Arquivos de modos anteriores não são removidos
 automaticamente.
 
-**Nota:** no Linux, o executável possui formato ELF; a extensão `.exe`
-é apenas uma convenção de nomenclatura.
+O executável tem formato ELF no Linux e PE no Windows. A extensão `.exe`
+é usada nos dois sistemas.
 
 ## Configuração
 
@@ -89,6 +121,7 @@ gerados nem a instalação existente.
 sempilador/
 ├── src/       # Frontend, AST, análise semântica e geração de IR
 ├── dor        # Interface de linha de comando e pipeline nativo
+├── dor.cmd    # Atalho para o comando no Windows
 ├── Makefile   # Build e instalação
 ├── README.md
 └── LICENSE
@@ -98,9 +131,3 @@ A branch `main` contém a versão de distribuição. A branch
 [`final/overkill`](https://github.com/NathanielChristian2077/sempilador/tree/final/overkill)
 preserva a versão completa de desenvolvimento, incluindo testes, benchmarks,
 geradores e documentação técnica.
-
-## Compatibilidade
-
-A interface atual é destinada ao Linux. A validação integral da nova CLI
-com o pipeline LLVM real permanece pendente. O suporte ao Windows 11 será
-tratado separadamente e ainda não está validado.

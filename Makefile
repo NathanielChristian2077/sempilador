@@ -1,11 +1,39 @@
 .DEFAULT_GOAL := build
-CC = gcc
 CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2
 CPPFLAGS ?=
 LDFLAGS ?=
 LDLIBS ?=
+
+ifeq ($(OS),Windows_NT)
+ifeq ($(origin CC),default)
+CC := clang
+endif
+EXEEXT := .exe
+ENTRY_LDFLAGS := -municode
+PREFIX ?= $(subst \,/,$(USERPROFILE))/.local
+SHELL := cmd.exe
+else
+ifeq ($(origin CC),default)
+CC := gcc
+endif
 PREFIX ?= $(HOME)/.local
-COMPILER = src/bin/sempilador
+endif
+
+ifneq ($(filter cmd.exe cmd CMD.EXE CMD,$(notdir $(subst \,/,$(SHELL)))),)
+.SHELLFLAGS := /C
+winpath = "$(subst /,\,$(1))"
+mkdir = if not exist $(call winpath,$(1)) mkdir $(call winpath,$(1))
+rmdir = if exist $(call winpath,$(1)) rmdir /S /Q $(call winpath,$(1))
+install = copy /Y $(call winpath,$(1)) $(call winpath,$(2)) >NUL
+else
+mkdir = mkdir -p "$(1)"
+rmdir = rm -rf -- "$(1)"
+install = install -m 755 "$(1)" "$(2)"
+endif
+
+COMPILER = src/bin/sempilador$(EXEEXT)
+BINDIR = $(DESTDIR)$(PREFIX)/bin
+LIBEXECDIR = $(DESTDIR)$(PREFIX)/libexec/dor
 MODULES = source token lexer parser parser/generated symbol type semantic codegen
 SOURCES = src/main.c $(foreach module,$(MODULES),$(wildcard src/$(module)/*.c))
 HEADERS = $(foreach module,$(MODULES),$(wildcard src/$(module)/*.h))
@@ -14,15 +42,19 @@ HEADERS = $(foreach module,$(MODULES),$(wildcard src/$(module)/*.h))
 build: $(COMPILER)
 
 $(COMPILER): $(SOURCES) $(HEADERS) | src/bin
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -lm -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) $(ENTRY_LDFLAGS) $(LDFLAGS) $(LDLIBS) -lm -o "$@"
 
 src/bin:
-	mkdir -p "$@"
+	$(call mkdir,$@)
 
 install: build
-	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/libexec/dor"
-	install -m 755 dor "$(DESTDIR)$(PREFIX)/bin/dor"
-	install -m 755 "$(COMPILER)" "$(DESTDIR)$(PREFIX)/libexec/dor/sempilador"
+	$(call mkdir,$(BINDIR))
+	$(call mkdir,$(LIBEXECDIR))
+	$(call install,$(COMPILER),$(LIBEXECDIR)/sempilador$(EXEEXT))
+	$(call install,dor,$(BINDIR)/dor)
+ifeq ($(OS),Windows_NT)
+	$(call install,dor.cmd,$(BINDIR)/dor.cmd)
+endif
 
 clean:
-	rm -rf src/bin
+	$(call rmdir,src/bin)
