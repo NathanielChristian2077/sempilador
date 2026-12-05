@@ -1,0 +1,60 @@
+name: Validate dor on Windows
+on:
+  push:
+    branches: [codex/validate-dor-windows]
+permissions:
+  contents: read
+jobs:
+  integration:
+    name: ${{ matrix.runner }} / ${{ matrix.msystem }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            msystem: clang64
+            package: mingw-w64-clang-x86_64
+          - runner: windows-11-arm
+            msystem: clangarm64
+            package: mingw-w64-clang-aarch64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b7fb23d7a1f5452b30aa8bd11b92f903c50bcd57
+          path: qa-fixtures
+          persist-credentials: false
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: >-
+            ${{ matrix.package }}-clang
+            ${{ matrix.package }}-llvm
+            ${{ matrix.package }}-make
+            ${{ matrix.package }}-python
+      - name: Build, install and run acceptance programs
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+          MSYS2_ENVIRONMENT: ${{ matrix.msystem }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "$env:MSYS2_LOCATION\$env:MSYS2_ENVIRONMENT\bin;$env:Path"
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
+          clang --version
+          opt --version
+          python .github/verify-dor.py . qa-fixtures/src/test
+          mingw32-make install
+          $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
+          if ((Get-Command dor).Name -ne 'dor.cmd') { throw 'Unexpected dor launcher' }
+          dor qa-fixtures/src/test/codegen/funcoes.csim --emit-llvm
+          $actual = & .\exe\funcoes.exe
+          $expected = Get-Content qa-fixtures/src/test/codegen/funcoes.out
+          if (Compare-Object $actual $expected) { throw 'Unexpected output from funcoes.exe' }
