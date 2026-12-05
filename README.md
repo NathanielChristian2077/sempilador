@@ -34,19 +34,22 @@ a partir da raiz do repositório.
 
 ## Windows
 
-Instale o [MSYS2](https://www.msys2.org/). No terminal **MSYS2 CLANG64**,
-atualize o ambiente e instale a toolchain nativa:
+Para preparar a toolchain nativa, instale o [MSYS2](https://www.msys2.org/)
+e execute os comandos no terminal **MSYS2 CLANG64**.
 
 ```sh
 pacman -Syu
 pacman -S --needed mingw-w64-clang-x86_64-{clang,llvm,make,python}
 ```
 
-Se a atualização pedir para fechar o terminal, reabra o CLANG64 e execute
+Se a atualização pedir para fechar o terminal, reabra o mesmo ambiente e execute
 `pacman -Syu` novamente antes de instalar os pacotes.
 
-No PowerShell, na raiz do repositório, ajuste o caminho para a sua instalação
-do MSYS2 e instale o `dor`:
+No Windows ARM64, use o terminal **MSYS2 CLANGARM64**, substitua o prefixo
+dos pacotes por `mingw-w64-clang-aarch64-` e use `clangarm64\bin` no `Path`.
+
+Execute estes comandos no PowerShell, na raiz do repositório. Ajuste
+`C:\msys64` se o MSYS2 estiver em outro local.
 
 ```powershell
 $env:Path = "C:\msys64\clang64\bin;$env:Path"
@@ -72,7 +75,7 @@ main() {
 }
 ```
 
-Compile e execute no Linux:
+No Linux, compile o arquivo e execute o binário gerado.
 
 ```sh
 dor programa.csim
