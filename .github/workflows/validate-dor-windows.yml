@@ -20,10 +20,10 @@ jobs:
             msystem: clangarm64
             package: mingw-w64-clang-aarch64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: b7fb23d7a1f5452b30aa8bd11b92f903c50bcd57
           path: qa-fixtures
@@ -47,7 +47,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $env:Path = "$env:MSYS2_LOCATION\$env:MSYS2_ENVIRONMENT\bin;$env:Path"
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture | Format-List
           clang --version
           opt --version
           python .github/verify-dor.py . qa-fixtures/src/test

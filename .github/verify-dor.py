@@ -63,7 +63,8 @@ with TemporaryDirectory(prefix='dor QA ') as tmp:
         result = run([*installed, target, '-o', output], cwd=workspace)
         assert not result.stderr and len(result.stdout.splitlines()) == 1, result
         executable = output / target.with_suffix('.exe').name
-        assert Path(result.stdout.decode("utf-8").strip()) == executable
+        reported = Path(result.stdout.decode("utf-8").strip())
+        assert reported.name == executable.name and reported.samefile(executable), (reported, executable)
         verify_format(executable)
         verify_fixture(source, executable)
     assert set(p.suffix for p in output.iterdir()) == {'.exe'}
